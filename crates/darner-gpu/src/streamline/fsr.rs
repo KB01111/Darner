@@ -799,6 +799,7 @@ pub(crate) fn before_present(
     if !SWAP_CHAIN.load(Acquire) {
         return;
     }
+    let _span = darner_core::profile_span!("fsr::before_present");
     let Some(ffx) = FFX.get() else { return };
     // (Taken at every present: the copies of a texture not presented go.)
     let hudless: Option<(ID3D12Resource, u32)> = if two_planes {

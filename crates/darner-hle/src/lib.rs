@@ -38,6 +38,8 @@ pub use darner_gpu::frame::decline_coupled_interval;
 pub use darner_gpu::frame_phase;
 pub use darner_gpu::frames_begun;
 #[cfg(windows)]
+pub use darner_gpu::record_title_main;
+#[cfg(windows)]
 pub use darner_gpu::cpu_mirror_files;
 
 pub mod awake;

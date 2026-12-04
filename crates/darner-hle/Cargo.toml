@@ -80,6 +80,8 @@ ab = ["darner-gpu/ab"]
 bench-remote = ["darner-gpu/bench-remote"]
 # The frame recorder in a build without the rest of diagnostics (darner-gpu's `record`).
 record = ["darner-gpu/record"]
+# Opt-in Tracy profiling zones (`darner_core::profile`).
+profile-tracy = ["darner-core/profile-tracy", "darner-gpu/profile-tracy"]
 
 [lints]
 workspace = true

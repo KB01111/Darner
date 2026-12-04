@@ -74,6 +74,7 @@ fn bucket(run: u32) -> usize {
 /// # Safety
 /// As `ID3D12GraphicsCommandList::ResourceBarrier`.
 pub(crate) unsafe fn rb(list: &ID3D12GraphicsCommandList, barriers: &[D3D12_RESOURCE_BARRIER]) {
+    crate::telemetry::add_barriers_emitted(barriers.len() as u64);
     if on() {
         add(CALLS, 1);
         for b in barriers {
@@ -98,6 +99,7 @@ pub(crate) unsafe fn rb(list: &ID3D12GraphicsCommandList, barriers: &[D3D12_RESO
 
 /// An enhanced `Barrier` call with this many global, buffer and texture barriers.
 pub(crate) fn enhanced(globals: usize, buffers: usize, textures: usize) {
+    crate::telemetry::add_barriers_emitted((globals + buffers + textures) as u64);
     if on() {
         add(ENH_CALLS, 1);
         add(ENH_GLOBAL, globals as u64);

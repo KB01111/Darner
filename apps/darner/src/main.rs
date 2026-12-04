@@ -711,6 +711,7 @@ fn main() -> Result<()> {
                 play::preload(&ready.exe, mark.as_deref().or(ready.preload_mark.as_deref()));
             }
             darner_core::logging::init("info");
+            darner_core::profile::start();
             // F1's MFG UNLOCKER: the mod, before the layer makes its device or loads Streamline.
             play::load_mfg();
             // Other mods, each in its own place: after MFG's slot, before the title runs.
@@ -771,6 +772,7 @@ fn main() -> Result<()> {
             jobs,
             warm,
         } => {
+            darner_core::profile::start();
             // `DARNER_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             if let Some(n) = std::env::var("DARNER_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
                 darner_shader::emit::set_view_heap_limit(n);
@@ -786,12 +788,17 @@ fn main() -> Result<()> {
             translate::run(paths, validate, pipelines, list, jobs)
         }
         Command::Shaders { paths, jobs } => {
+            darner_core::profile::start();
             translate::precompile(paths, jobs.map(NonZeroUsize::get))
         }
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm { jobs, limit, again, used, these } => {
+            darner_core::profile::start();
+            warm::run(jobs, limit, again, used, these)
+        }
         #[cfg(windows)]
         Command::Preload { paths, jobs, used, all } => {
+            darner_core::profile::start();
             // The launcher and the F1 menu's restart pass it as a switch.
             let jobs = jobs
                 .or_else(|| std::env::var("DARNER_PRELOAD_JOBS").ok()?.trim().parse().ok())
@@ -891,6 +898,7 @@ fn main() -> Result<()> {
             console,
             title_args,
         } => {
+            darner_core::profile::start();
             darner_hle::runtime::set_title_args(title_args);
             // MFG Unlocker named by the script launcher (`play-nvidia.ps1 -ForceMfg` sets
             // DARNER_MFG_UNLOCKER_DLL), loaded as `play` loads it: before the device and Streamline.

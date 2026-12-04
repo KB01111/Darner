@@ -1101,6 +1101,7 @@ pub(crate) fn pipeline(
             let held = began.elapsed();
             let during_save = SAVING.load(Ordering::Relaxed);
             let _call = call("load", name);
+            let _span = darner_core::profile_span!("pipeline::library::load");
             let loaded = if shard_count() > 1 {
                 load_sharded(library, PCWSTR(wide.as_ptr()), name, load)
             } else {
@@ -1147,6 +1148,7 @@ pub(crate) fn pipeline(
             return Err(crate::memguard::refusal());
         };
         let _call = call("make", name);
+        let _span = darner_core::profile_span!("pipeline::library::create");
         create()?
     };
     MADE.fetch_add(1, Ordering::Relaxed);
@@ -1164,6 +1166,7 @@ pub(crate) fn pipeline(
     });
     note_live(&wide, &pso);
     let _all = one_call();
+    let _span = darner_core::profile_span!("pipeline::library::store");
     match library.saving.try_read() {
         Ok(_stores) => store(library, &wide, &pso),
         // A save is writing the library out: stored after it ([`store_later`]).

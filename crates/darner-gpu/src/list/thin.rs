@@ -854,8 +854,9 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     if count > 0 && crate::host::place::narrow_groups() {
         match super::pack_barrier_groups(count, groups) {
-            super::PackedGroups::Skip => {
+            super::PackedGroups::Skip(skipped) => {
                 crate::host::place::NARROW_STATS[1].fetch_add(1, Relaxed);
+                crate::telemetry::add_barriers_coalesced(skipped);
                 // Keep a zero-item marker so replay still invokes `state.synced()`.
                 front(this).put(BARRIER_GROUPS, &[1u64 << 63]);
                 return;

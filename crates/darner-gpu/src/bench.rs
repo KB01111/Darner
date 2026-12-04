@@ -149,6 +149,16 @@
 //! | alloc_failed | count, Δ | phase 2, empty | (reserved) |
 //! | idle_let_go_runs, idle_let_go_ms | count, ms, Δ | runs of the idle let-go of host texture copies and their time (part of the sweep, not all of it; slot eviction after it not included) | `resource::SWEPT_US[0]`, `[1]` |
 //! | events_lost | count, Δ | phase 2, empty | (reserved) |
+//! | cpu_frame_ms | ms, Δ | user and kernel CPU time of the title entry thread between host presents | `GetThreadTimes` |
+//! | gpu_sync_wait_ms | ms, Δ | GPU sync and settle wait time (submission + settle + VEH fence waits) | `SUBMISSION_US[1]` + `telemetry::gpu_sync_wait_us()` |
+//! | mem_diff_ms | ms, Δ | memory diffing, write-watch query, texture hash, and copy-back compare time | `SPLIT[0]` + `COPY_BACK[0]` + `PREPARING[2]` |
+//! | pcie_upload_mb | MB, Δ | upload estimate from staging copies, card uploads, heap textures and heap twins | `PREPARING[1]` + `telemetry::pcie_upload_bytes()` + `HEAP_TEXTURE_BYTES` |
+//! | pcie_readback_mb | MB, Δ | readback estimate from card fetches, lazy readback and texture landing | `telemetry::pcie_readback_bytes()` |
+//! | veh_readback_faults | count, Δ | VEH lazy GPU->CPU readback faults handled | `gpu_owned::veh_readback_faults()` |
+//! | barriers_emitted | count, Δ | barriers emitted by the counted legacy and enhanced D3D12 paths | `telemetry::barriers_emitted()` |
+//! | barriers_coalesced | count, Δ | guest barriers coalesced, narrowed, or elided | `telemetry::barriers_coalesced()` |
+//! | skipped_draws | count, Δ | draws and dispatches skipped/dropped | `draw::dropped_all()` |
+//! | ram_used_mb | MB | process private RAM committed | `K32GetProcessMemoryInfo` |
 
 // The row is built by the host's frame meter, which other platforms lack.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -322,6 +332,16 @@ columns! {
     IdleLetGoRuns "idle_let_go_runs" Int D,
     IdleLetGoMs "idle_let_go_ms" Us D,
     EventsLost "events_lost" Int D,
+    CpuFrameMs "cpu_frame_ms" Us D,
+    GpuSyncWaitMs "gpu_sync_wait_ms" Us D,
+    MemDiffMs "mem_diff_ms" Us D,
+    PcieUploadMb "pcie_upload_mb" Mb D,
+    PcieReadbackMb "pcie_readback_mb" Mb D,
+    VehReadbackFaults "veh_readback_faults" Int D,
+    BarriersEmitted "barriers_emitted" Int D,
+    BarriersCoalesced "barriers_coalesced" Int D,
+    SkippedDraws "skipped_draws" Int D,
+    RamUsedMb "ram_used_mb" Mb G,
 }
 
 /// Columns in the header now and written empty until the record's second
@@ -796,7 +816,9 @@ mod tests {
              host_tex_copies_mb,title_copies_mb,staging_mb,proc_private_mb,proc_ws_mb,\
              sys_avail_phys_mb,sys_commit_left_mb,sys_commit_limit_mb,host_pressured,\
              upload_refused,alloc_failed,\
-             idle_let_go_runs,idle_let_go_ms,events_lost"
+             idle_let_go_runs,idle_let_go_ms,events_lost,\
+             cpu_frame_ms,gpu_sync_wait_ms,mem_diff_ms,pcie_upload_mb,pcie_readback_mb,\
+             veh_readback_faults,barriers_emitted,barriers_coalesced,skipped_draws,ram_used_mb"
         );
         // Every column is in the module's table, by name.
         let docs = include_str!("bench.rs");
@@ -808,8 +830,66 @@ mod tests {
         }
         // The enum and the list agree.
         assert_eq!(COLUMNS[C::EventsLost as usize].0, "events_lost");
+        assert_eq!(COLUMNS[C::RamUsedMb as usize].0, "ram_used_mb");
         assert_eq!(COLUMNS[C::TagSeq as usize].0, "tag_seq");
-        assert_eq!(COLUMNS.len(), C::EventsLost as usize + 1);
+        assert_eq!(COLUMNS.len(), C::RamUsedMb as usize + 1);
+    }
+
+    #[test]
+    fn canonical_telemetry_columns_are_present() {
+        let h = header();
+        let cols: Vec<&str> = h.split(',').collect();
+        let required: [(&str, C); 11] = [
+            ("cpu_frame_ms", C::CpuFrameMs),
+            ("gpu_sync_wait_ms", C::GpuSyncWaitMs),
+            ("mem_diff_ms", C::MemDiffMs),
+            ("pcie_upload_mb", C::PcieUploadMb),
+            ("pcie_readback_mb", C::PcieReadbackMb),
+            ("veh_readback_faults", C::VehReadbackFaults),
+            ("barriers_emitted", C::BarriersEmitted),
+            ("barriers_coalesced", C::BarriersCoalesced),
+            ("skipped_draws", C::SkippedDraws),
+            ("vram_used_mb", C::VramUsedMb),
+            ("ram_used_mb", C::RamUsedMb),
+        ];
+        for (name, col) in required {
+            assert_eq!(cols[col as usize], name, "canonical CSV column {name} mismatch");
+        }
+
+        // Verify all 11 canonical columns survive delta computation and CSV serialization cleanly.
+        let mut prev = Row::EMPTY;
+        for &(_, col) in &required {
+            prev.set(col, 1_000);
+        }
+        let mut cur = Row::EMPTY;
+        cur.set(C::CpuFrameMs, 17_500);
+        cur.set(C::GpuSyncWaitMs, 4_250);
+        cur.set(C::MemDiffMs, 2_100);
+        cur.set(C::PcieUploadMb, 12_501_000);
+        cur.set(C::PcieReadbackMb, 3_201_000);
+        cur.set(C::VehReadbackFaults, 1_004);
+        cur.set(C::BarriersEmitted, 1_120);
+        cur.set(C::BarriersCoalesced, 1_045);
+        cur.set(C::SkippedDraws, 1_002);
+        cur.set(C::VramUsedMb, 6_400_000_000);
+        cur.set(C::RamUsedMb, 4_800_000_000);
+
+        deltas(&mut cur, &mut prev);
+        let mut line = String::new();
+        format_row(&cur, &mut line);
+        let cells: Vec<&str> = line.trim_end_matches('\n').split(',').collect();
+        assert_eq!(cells.len(), COLUMNS.len());
+        assert_eq!(cells[C::CpuFrameMs as usize], "16.500");
+        assert_eq!(cells[C::GpuSyncWaitMs as usize], "3.250");
+        assert_eq!(cells[C::MemDiffMs as usize], "1.100");
+        assert_eq!(cells[C::PcieUploadMb as usize], "12.5");
+        assert_eq!(cells[C::PcieReadbackMb as usize], "3.2");
+        assert_eq!(cells[C::VehReadbackFaults as usize], "4");
+        assert_eq!(cells[C::BarriersEmitted as usize], "120");
+        assert_eq!(cells[C::BarriersCoalesced as usize], "45");
+        assert_eq!(cells[C::SkippedDraws as usize], "2");
+        assert_eq!(cells[C::VramUsedMb as usize], "6400.0");
+        assert_eq!(cells[C::RamUsedMb as usize], "4800.0");
     }
 
     #[test]

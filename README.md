@@ -733,13 +733,15 @@ For logs and tests:
 
 </details>
 
-<details><summary><b>Memory and VRAM</b> (80 settings)</summary>
+<details><summary><b>Memory and VRAM</b> (82 settings)</summary>
 
 | Setting | Values | Default | What it does | Performance |
 | --- | --- | --- | --- | --- |
 | `DARNER_KEEP_RAM_GB` | a number of GB | off (not set) | Keeps at least that many GB of the game's memory in RAM, so Windows does not push it out to the page file when the PC runs low (which made the game run at half speed for minutes). Other programs are paged out instead; a number too large for the PC is refused and logged. | Avoids long slowdowns when RAM runs low; leaves less RAM for other programs. |
 | `DARNER_VRAM_BUDGET_MB` | a number of MB (2048 at least) | the budget Windows gives (not set) | The most video memory the game aims to use. A lower value leaves room on the card for other programs (browser, recording, voice chat) and keeps a small card from overfilling; textures may load later. Also in F1: MEMORY > VIDEO MEMORY LIMIT. | Set below your card's size if you get stutters or out-of-memory crashes with other apps open; higher than the card does not help. |
 | `DARNER_SMALL_CARD_HEADROOM_MB` | a number of MB, at most 2048; 0 = off | 512 | On cards whose budget is under 7.5 GB (8 GB cards and smaller), and when `DARNER_VRAM_BUDGET_MB` is not set, the game plans this much under the budget Windows gives. DLSS, the driver and the screen's buffers take card memory the planning does not count; without this room the card sat over its budget and Windows moved memory to the PC on its own (frames of 2-7 s on a 6 GB laptop, #247). Never plans under 2 GB. | Fewer stalls and crashes on small cards; slightly more textures parked in PC memory. |
+| `DARNER_FRAMEGEN_RESERVE_MB` | a number of MB; 0 = none | a sixteenth of the budget, 256 to 512, while frame generation is on and `DARNER_VRAM_BUDGET_MB` is not set | Video memory the game leaves free for frame generation's own textures, which are made at its first present after the planning. With none, 16 GB cards were reported full 20 to 30 minutes in, with DLSS answering "out of VRAM" every frame (foxhound#106, #169, #202). With the next row, a quarter of the budget at most. | Not measured here. Slightly more textures parked in PC memory with frame generation on. |
+| `DARNER_DLSS_SHED` | 0 = off | on (not set) | When DLSS answers "out of VRAM" for 30 of 120 upscalings, the game plans with 512 MB less video memory (2048 MB less at most), so textures leave the card and DLSS gets its memory back; after about 1800 upscalings in a row within the budget, 512 MB is given back. 0 only logs the answers, as before. | Not measured here. |
 | `DARNER_DLSS_WINDOW_HOLD` | 0, 1 (1 = on) | 1 in darner.exe, off otherwise | While DLSS loads, the game's address window (4 to 128 GB) is reserved whole for a moment, so the 36 GB and 20 GB that NVIDIA's libraries reserve as they load go elsewhere; the game's own reservations wait for that moment. Without it the game's big memory requests found no room at first, and some were refused (#238). | Not measured. |
 | `DARNER_PARK_COMPACT_WASTE` | 1 = on | off (not set) | *Under test.* Parked texture blocks in the PC's memory that are mostly holes (1 GB or more free, and at least a third of them free) have their idle textures let go, so the blocks empty and the shared memory is given back, also when the PC has room. Long runs grew the shared memory to 15.8 GB with 6.7 GB of it free inside blocks (#201). | Less shared memory in long runs; a texture let go is made again at its next use. |
 | `DARNER_PAGE_PACK` | 1 = on | off (not set) | *Under test.* With page buffers on: tiles come from the fullest heaps of the pool first, so emptier heaps drain and their memory is given back. Without it, tiles were taken in heap order, and a 2 h 40 min run ended with 3.8 GB of tiles spread over 5.7 GB of heaps in the PC's memory (shared memory that only grew). | Not measured. |
@@ -1348,6 +1350,7 @@ For logs and tests:
 | `DARNER_MENU_FPS` | 1000 (no cap), 120, 60, 30, or any number 1 to 1000 | 1000 (no cap) | The frame rate cap saved by the F1 menu: the most frames per second shown. 30 is what the console runs at. Also in F1: PICTURE > FRAME RATE CAP. | A cap never raises fps; one the PC always reaches keeps pacing even and the card cooler and quieter. |
 | `DARNER_PACE` | a number of display refreshes (0 to 64), or auto | 0 (off: each frame shown as soon as it is ready) | Shows every frame for exactly this many refreshes of your display, for even pacing on screens without G-SYNC or FreeSync (at 240 Hz, 8 is 30 fps). auto starts near 30 fps and adjusts to what the PC keeps up with. The game is held to that rate. | Caps the frame rate; smoother pacing (94% of frames exactly on time at 8 in one test). |
 | `DARNER_PANEL` | 0, 1 | 0 (off) | The panel of numbers in the top corner: frame times, card and memory use, what was skipped or waited for. F3 shows or hides it while playing. Also in F1: STATS PANEL > STATS PANEL (F3). | Negligible. |
+| `DARNER_PANEL_TELEMETRY` | 0, 1 | 0 (off) | Adds title main-thread CPU time, memory-diff and GPU-wait time, estimated transfer traffic, lazy readback faults and counted barriers to F3. | Samples the title thread when the panel refreshes. |
 | `DARNER_PAUSE_IDLE_SECS` | a number of seconds; 0 = off | off (not set) | After this many seconds on the pause menu, the map or F1 with no input, the game is held to `DARNER_PAUSE_IDLE_FPS` (default 5, 1 to 30) and frame generation rests; any input or leaving the menu brings full speed back. By Escarribur (#318). | Less power and heat while away. |
 | `DARNER_TEARING` | 0 = off | on (not set, where Windows allows it) | Frames are shown as soon as they are ready instead of at the screen's next refresh. On a G-SYNC or FreeSync screen nothing tears; on others a frame may tear. 0 waits for the refresh. | On is faster: about 2 fps more for a window in front; 0 rounds frame times up to whole refreshes. |
 | `DARNER_UI_PCT` | a percent (50 or more) | by window height (117% at 1080p, 95 to 275%) | The size of the F1 menu and the F3 stats panel, in percent. | None. |
@@ -1507,6 +1510,13 @@ For logs and tests:
 
 <details><summary><b>Logs and diagnostics</b> (104 settings)</summary>
 
+For a CPU profile, build with `cargo build --release --locked -p darner --features profile-tracy`
+and connect Tracy Profiler to `127.0.0.1` during the run. The profile includes submission,
+memory sync, streaming, translation, pipeline creation and host presents. The CSV's
+[column descriptions](crates/darner-gpu/src/bench.rs) give the sources and units for the frame counters.
+With `darner play`, pass `--set DARNER_PANEL_TELEMETRY=1` to add these readings to F3 and
+`--set "DARNER_BENCH_CSV=D:\DarnerBench\baseline.csv"` to capture them. Choose a new CSV path outside the repository.
+
 For logs and tests:
 
 | Setting | Values | Default | What it does |
@@ -1514,7 +1524,7 @@ For logs and tests:
 | `DARNER_ASYNC_LOG` | 1 = on | off (not set) | Writes a log line each time the game starts, finishes and hands back one of its background (async) system calls, and names calls that stay pending too long. For tracking down hangs. |
 | `DARNER_ASYNC_LOG_MS` | a number of milliseconds | 5000 ms | With DARNER_ASYNC_LOG=1: how long a background call may stay pending before the log names it. |
 | `DARNER_BARRIER_STATS` | 1 = on | off (not set) | Logs the program's GPU barriers by kind, and how many of the game's waits for earlier shader writes were provably unneeded. |
-| `DARNER_BENCH_CSV` | a file path | not set | Writes every frame's number, time since start, frame time and draw count to a new CSV file at that path, for benchmarks. The file must not exist yet. |
+| `DARNER_BENCH_CSV` | a file path | not set | Writes a new CSV with frame times, draws, title-thread CPU time, memory, estimated transfer traffic and barrier counts. Also works in ordinary builds. |
 | `DARNER_BOOK` | 0 = off | on whenever DARNER_D3D12_DRED or DARNER_SLOT_CHECK is on | Keeps a record of every card memory allocation, so a device loss (driver reset) report can name what was at the faulting address. 0 keeps none. Decoding is for AMD cards; on others nothing is named. Only in diagnostics builds, not in the release darner.exe. |
 | `DARNER_BVH_TRACE` | 1 = on | off (not set) | Logs the ray-tracing structure copies whose size never arrived or was stale, and copies that landed on top of others. |
 | `DARNER_CALL_STATS` | 1 = on | off (not set) | Counts the game's drawing calls by kind and how long they take, for the log. Only in diagnostics builds, not in the release darner.exe. |

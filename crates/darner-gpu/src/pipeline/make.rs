@@ -419,6 +419,7 @@ impl Pending {
     }
 
     fn make(&self) {
+        let _span = darner_core::profile_span!("pipeline::make");
         self.make_with(|driver_oom| {
             let began = Instant::now();
             let made = HostPipeline::build(&self.shaders, self.graphics.as_deref(), Some(driver_oom));

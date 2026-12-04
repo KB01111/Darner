@@ -1693,6 +1693,7 @@ pub(crate) fn ask_once_direct(ranges: &[(usize, usize)]) {
     if !once() {
         return;
     }
+    let _span = darner_core::profile_span!("watch::ask_once");
     let _metered = crate::askline::Metered::new(1);
     let began = std::time::Instant::now();
     ask_once_body(ranges);

@@ -173,6 +173,7 @@ pub fn used_pipelines_recorded() -> Result<bool> {
 }
 
 pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
+    let _tracy = darner_core::profile_span!("darner::warm::run");
     let dir = folder()?;
     if let Some(these) = these {
         return make(&dir, &these);
@@ -417,6 +418,7 @@ fn fill_library(
     made: &[usize],
     done_out: &Mutex<std::fs::File>,
 ) -> Result<()> {
+    let _tracy = darner_core::profile_span!("darner::warm::fill_library");
     /// Threads making at once (`DARNER_WARM_LIBRARY_THREADS`, 1 to 16).
     const THREADS: usize = 8;
     /// Saved (and marked) again after this many pipelines (each save is the whole file).
@@ -548,6 +550,7 @@ fn save_in_chunks(alive: &AtomicUsize, every: Duration, mut save: impl FnMut()) 
 /// all the known ones: one process holding the compiler's memory for 88,000
 /// pipelines is what `AT_ONCE` keeps `run` from.
 pub fn into_library(jobs: Option<usize>) -> Result<()> {
+    let _tracy = darner_core::profile_span!("darner::warm::into_library");
     let dir = folder()?;
     let keys = pipeline_keys(&dir)?;
     let cfg = darner_core::Config::load()?;

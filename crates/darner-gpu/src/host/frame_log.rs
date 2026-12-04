@@ -243,6 +243,8 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
         let (working_set, private) = super::panel::process_memory();
         r.set(C::ProcPrivateMb, private);
         r.set(C::ProcWsMb, working_set);
+    } else if host_row == 1 && super::panel::cached_ram_bytes().is_none() {
+        let _ = super::panel::process_memory();
     }
     if host_row != 0
         && host_row.is_multiple_of(bench::SYSTEM_EVERY)
@@ -256,6 +258,36 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
     r.set(C::UploadRefused, u64::from(crate::residency::upload_refused()));
     r.set(C::IdleLetGoRuns, get(&crate::resource::SWEPT_US[0]));
     r.set(C::IdleLetGoMs, get(&crate::resource::SWEPT_US[1]));
+
+    // Canonical PC-runtime telemetry columns (all lock-free monotonic totals or cached gauges).
+    if let Some(us) = crate::telemetry::title_cpu_us() {
+        r.set(C::CpuFrameMs, us);
+    }
+    r.set(
+        C::GpuSyncWaitMs,
+        submission(1).wrapping_add(crate::telemetry::gpu_sync_wait_us()),
+    );
+    let watch_us = super::total(&super::SPLIT[0], &super::SPLIT_TAKEN[0]) / 1000;
+    r.set(
+        C::MemDiffMs,
+        watch_us
+            .wrapping_add(back(0))
+            .wrapping_add(preparing(2)),
+    );
+    r.set(
+        C::PcieUploadMb,
+        preparing(1)
+            .wrapping_add(crate::telemetry::pcie_upload_bytes())
+            .wrapping_add(get(&crate::draw::HEAP_TEXTURE_BYTES)),
+    );
+    r.set(C::PcieReadbackMb, crate::telemetry::pcie_readback_bytes());
+    r.set(C::VehReadbackFaults, crate::gpu_owned::veh_readback_faults());
+    r.set(C::BarriersEmitted, crate::telemetry::barriers_emitted());
+    r.set(C::BarriersCoalesced, crate::telemetry::barriers_coalesced());
+    r.set(C::SkippedDraws, crate::draw::dropped_all());
+    if let Some(ram) = super::panel::cached_ram_bytes() {
+        r.set(C::RamUsedMb, ram);
+    }
     r
 }
 

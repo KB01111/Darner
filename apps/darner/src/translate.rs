@@ -169,6 +169,7 @@ fn scan_entries(root: &Path) -> impl Iterator<Item = Result<walkdir::DirEntry>> 
 /// made on the GPU. A run of the title then finds them there instead of
 /// translating each at its first use.
 pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()> {
+    let _tracy = darner_core::profile_span!("darner::translate::warm");
     // `--warm all`: every container found, whatever its hash.
     let all = file.as_os_str() == "all";
     let mut wanted: HashSet<String> = HashSet::new();
@@ -565,6 +566,7 @@ pub(crate) fn progress_line(shaders: usize, at: (usize, usize, u64, u64), secs: 
 
 /// Every shader found into the cache runs translate from.
 pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
+    let _tracy = darner_core::profile_span!("darner::translate::precompile");
     let cfg = darner_core::Config::load()?;
     darner_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let paths = crate::default_paths(paths)?;
