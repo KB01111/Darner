@@ -1356,9 +1356,11 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             }
             if skipped > 0 {
                 crate::host::place::NARROW_STATS[4].fetch_add(skipped, Relaxed);
+                crate::telemetry::add_barriers_coalesced(skipped);
             }
             if narrowed > 0 {
                 crate::host::place::NARROW_STATS[5].fetch_add(narrowed, Relaxed);
+                crate::telemetry::add_barriers_coalesced(narrowed);
             }
             if !enhanced_bufs.is_empty() {
                 let emitted = if let Some(list7) = list.list7() {
@@ -1371,6 +1373,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
                     }];
                     // SAFETY: open list; buffer resources are kept alive on `list` and in `enhanced_bufs`.
                     unsafe { list7.Barrier(&group) };
+                    crate::telemetry::add_barriers_emitted(enhanced_bufs.len() as u64);
                     true
                 } else {
                     false
@@ -2890,6 +2893,7 @@ extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size
                 use std::sync::atomic::Ordering::Relaxed;
                 if !sync_flags_need_uav(flags) {
                     crate::host::place::NARROW_STATS[7].fetch_add(1, Relaxed);
+                    crate::telemetry::add_barriers_coalesced(1);
                     return;
                 }
                 crate::host::place::NARROW_STATS[8].fetch_add(1, Relaxed);
@@ -4196,6 +4200,7 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
         let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
         // SAFETY: an open list.
         unsafe { list.list.ResourceBarrier(&[barrier]) };
+        crate::telemetry::add_barriers_emitted(1);
         return;
     }
     let mut emitted_enhanced = false;
@@ -4224,6 +4229,7 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
         }
         // SAFETY: open list; all buffer resources are kept alive on `list` and in `buffers`.
         unsafe { list7.Barrier(&g.groups) };
+        crate::telemetry::add_barriers_emitted((g.globals.len() + g.buffers.len()) as u64);
         emitted_enhanced = true;
     }
     if !emitted_enhanced && (!g.globals.is_empty() || !g.buffers.is_empty()) {
@@ -4232,6 +4238,7 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
         let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
         // SAFETY: an open list.
         unsafe { list.list.ResourceBarrier(&[barrier]) };
+        crate::telemetry::add_barriers_emitted(1);
         return;
     }
     if !g.uavs.is_empty() {
@@ -4241,8 +4248,10 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
         };
         // SAFETY: open list and live resources.
         unsafe { list.list.ResourceBarrier(host) };
+        crate::telemetry::add_barriers_emitted(host.len() as u64);
     }
     crate::host::place::NARROW_STATS[2].fetch_add(1, Relaxed);
+    crate::telemetry::add_barriers_coalesced(1);
 }
 
 /// The enhanced barriers `(group count, groups)`: buffer, texture and
@@ -4289,6 +4298,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
                     PackedGroups::Skip => {
                         with_state(this, |_, state| state.synced());
                         crate::host::place::NARROW_STATS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        crate::telemetry::add_barriers_coalesced(1);
                         return;
                     }
                     PackedGroups::Narrow(items) => {

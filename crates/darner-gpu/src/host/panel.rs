@@ -307,7 +307,7 @@ enum Kind {
 /// The stats panel's width at 100%, and the most rows it shows (every part on): rows of a
 /// name and a number, rows of smaller text, and lines between parts.
 const STATS_WIDTH: u32 = 264;
-const STATS_MOST: (u32, u32, u32) = (22, 7, 7);
+const STATS_MOST: (u32, u32, u32) = (22, 15, 8);
 /// The most bars under the graphs ([`below`]).
 const BARS: u32 = 2;
 
@@ -344,6 +344,7 @@ struct Parts {
     gpu: bool,
     memory: bool,
     cpu: bool,
+    telemetry: bool,
     specs: bool,
     cost: bool,
     graphs: bool,
@@ -362,6 +363,7 @@ fn parts() -> Parts {
         gpu: on("DARNER_PANEL_GPU", true),
         memory: on("DARNER_PANEL_MEMORY", true),
         cpu: on("DARNER_PANEL_CPU", true),
+        telemetry: crate::asked_for!("DARNER_PANEL_TELEMETRY"),
         specs: on("DARNER_PANEL_SPECS", true),
         cost: on("DARNER_PANEL_COST", false),
         graphs: on("DARNER_PANEL_GRAPHS", true),
@@ -370,16 +372,29 @@ fn parts() -> Parts {
 
 /// The counters read for it. They grow, and go back to 0 with the frame-rate
 /// line (right behind a look of ours).
-#[derive(Clone, Copy, Default)]
-struct Counters([u64; COUNTERS]);
+#[derive(Clone, Copy)]
+struct Counters([u64; COUNTERS], Option<u64>);
 
-const COUNTERS: usize = 28;
+impl Default for Counters {
+    fn default() -> Self {
+        Counters([0; COUNTERS], None)
+    }
+}
+
+const COUNTERS: usize = 35;
 /// Where `super::SPLIT`'s counters and `super::AFTER_SEND` lie among the [`Counters`].
 const SPLIT_AT: usize = 11;
 const AFTER_AT: usize = SPLIT_AT + 16;
+const GPU_SYNC_AT: usize = AFTER_AT + 1;
+const MEM_DIFF_AT: usize = AFTER_AT + 2;
+const PCIE_UP_AT: usize = AFTER_AT + 3;
+const PCIE_RB_AT: usize = AFTER_AT + 4;
+const VEH_RB_AT: usize = AFTER_AT + 5;
+const BAR_EMIT_AT: usize = AFTER_AT + 6;
+const BAR_COAL_AT: usize = AFTER_AT + 7;
 
 impl Counters {
-    fn now() -> Counters {
+    fn now(telemetry: bool) -> Counters {
         use super::{CARD_CLOCK_US, COPY_BACK, PREPARING};
         #[cfg(feature = "diagnostics")]
         let recording = crate::copystat::peek(crate::copystat::C::RecordNs);
@@ -404,7 +419,26 @@ impl Counters {
             *to = super::total(&super::SPLIT[i], &super::SPLIT_TAKEN[i]);
         }
         all[AFTER_AT] = super::total(&super::AFTER_SEND, &super::AFTER_SEND_TAKEN);
-        Counters(all)
+        if !telemetry {
+            return Counters(all, None);
+        }
+        all[GPU_SYNC_AT] = super::total(&super::SUBMISSION_US[1], &super::SUBMISSION_TAKEN[1])
+            .wrapping_add(crate::telemetry::gpu_sync_wait_us());
+        let watch_us = all[SPLIT_AT] / 1000;
+        let copy_back_us = super::total(&COPY_BACK[0], &super::COPY_BACK_TAKEN[0]);
+        let tex_refresh_us = super::total(&PREPARING[2], &super::PREPARING_TAKEN[2]);
+        all[MEM_DIFF_AT] = watch_us
+            .wrapping_add(copy_back_us)
+            .wrapping_add(tex_refresh_us);
+        let staging_bytes = super::total(&PREPARING[1], &super::PREPARING_TAKEN[1]);
+        all[PCIE_UP_AT] = staging_bytes
+            .wrapping_add(crate::telemetry::pcie_upload_bytes())
+            .wrapping_add(get(&crate::draw::HEAP_TEXTURE_BYTES));
+        all[PCIE_RB_AT] = crate::telemetry::pcie_readback_bytes();
+        all[VEH_RB_AT] = crate::gpu_owned::veh_readback_faults();
+        all[BAR_EMIT_AT] = crate::telemetry::barriers_emitted();
+        all[BAR_COAL_AT] = crate::telemetry::barriers_coalesced();
+        Counters(all, crate::telemetry::title_cpu_us())
     }
 
     /// What came since `before`, per frame.
@@ -418,6 +452,15 @@ impl Counters {
     }
 }
 
+/// Last sampled process private commit bytes (0 = not sampled yet).
+static LAST_RAM_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Last cached process private RAM in bytes (`None` before first sample).
+pub(super) fn cached_ram_bytes() -> Option<u64> {
+    let bytes = LAST_RAM_BYTES.load(Ordering::Relaxed);
+    (bytes != 0).then_some(bytes)
+}
+
 /// The process's memory in bytes: in physical memory, and committed
 /// (private bytes).
 pub(super) fn process_memory() -> (u64, u64) {
@@ -429,7 +472,11 @@ pub(super) fn process_memory() -> (u64, u64) {
     };
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
-    (c.WorkingSetSize as u64, c.PagefileUsage as u64)
+    let private = c.PagefileUsage as u64;
+    if private != 0 {
+        LAST_RAM_BYTES.store(private, Ordering::Relaxed);
+    }
+    (c.WorkingSetSize as u64, private)
 }
 
 /// The PC's memory in bytes: physical free and in all, and what is left to
@@ -613,6 +660,7 @@ struct Numbers {
     ms: f64,
     worst: f64,
     cost: f64,
+    title_cpu_ms: Option<f64>,
     c: [f64; COUNTERS],
     pc: Pc,
     /// The game's committed memory, and the card's: the budget, what is used, and shared.
@@ -718,6 +766,26 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
             },
         ]);
     }
+    if parts.telemetry {
+        let row = |label: &str, value: String, color: Rgb| StatRow::Metric {
+            label: label.to_owned(),
+            value,
+            color,
+            bold: false,
+            small: true,
+        };
+        let veh_color = if c[VEH_RB_AT] >= 1.0 { theme::AMBER } else { theme::MUTED };
+        groups.push(vec![
+            row("CPU FRAME", n.title_cpu_ms.map_or_else(|| "N/A".to_owned(), |ms| format!("{ms:.1} MS")), theme::TEXT),
+            row("GPU SYNC", format!("{:.1} MS", c[GPU_SYNC_AT] / 1e3), theme::TEXT),
+            row("MEM DIFF", format!("{:.1} MS", c[MEM_DIFF_AT] / 1e3), theme::TEXT),
+            row("PCIE UP", format!("{:.1} MB", c[PCIE_UP_AT] / 1e6), theme::CYAN),
+            row("PCIE RB", format!("{:.1} MB", c[PCIE_RB_AT] / 1e6), theme::PINK),
+            row("VEH FAULTS", format!("{:.0}", c[VEH_RB_AT]), veh_color),
+            row("BAR EMITTED", format!("{:.0}", c[BAR_EMIT_AT]), theme::MUTED),
+            row("BAR COALESCED", format!("{:.0}", c[BAR_COAL_AT]), theme::MINT),
+        ]);
+    }
     if parts.specs && !n.specs.is_empty() {
         groups.push(n.specs.iter().map(|line| StatRow::Line(line.chars().take(COLUMNS as usize).collect())).collect());
     }
@@ -775,6 +843,7 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
         ms,
         worst,
         cost,
+        title_cpu_ms: None,
         c,
         pc,
         private,
@@ -1346,7 +1415,7 @@ impl Panel {
             // that keeps it in `since` and `last` prints the gap as a
             // frame time (the panel re-shown within a second printed
             // about a second a frame) and spreads the counters over it.
-            (self.since, self.last, self.worst, self.before) = (now, now, 0.0, Counters::now());
+            (self.since, self.last, self.worst, self.before) = (now, now, 0.0, Counters::now(crate::asked_for!("DARNER_PANEL_TELEMETRY")));
             self.times = None;
         }
         self.frames += 1;
@@ -1358,14 +1427,16 @@ impl Panel {
         }
         let Some(host) = super::host() else { return };
         let frames = f64::from(self.frames);
-        let counters = Counters::now();
+        let parts = parts();
+        let counters = Counters::now(parts.telemetry);
         let c = counters.since(self.before, frames);
+        let title_cpu_ms = counters.1.zip(self.before.1).map(|(now, before)| now.saturating_sub(before) as f64 / (frames * 1000.0));
         self.before = counters;
         let cost = self.cost.as_secs_f64() * 1e6 / frames;
         let ms = elapsed.as_secs_f64() * 1e3 / frames;
         let pc = self.sample(1e3 / ms.max(0.001), host);
-        let parts = parts();
         let mut numbers = numbers(c, ms, self.worst, cost, pc, self.output, host, parts);
+        numbers.title_cpu_ms = title_cpu_ms;
         let times = smoothed(self.times, time_samples(&c, ms));
         self.times = Some(times);
         numbers.submit = time_pieces(&times);
@@ -1784,7 +1855,7 @@ impl Advisor {
         }
         let now = Instant::now();
         if self.frames == 0 {
-            (self.since, self.before) = (now, Counters::now());
+            (self.since, self.before) = (now, Counters::now(false));
         }
         self.frames += 1;
         let elapsed = now - self.since;
@@ -1793,7 +1864,7 @@ impl Advisor {
         }
         let Some(host) = super::host() else { return };
         let frames = f64::from(self.frames - 1);
-        let counters = Counters::now();
+        let counters = Counters::now(false);
         let c = counters.since(self.before, frames);
         self.before = counters;
         let ms = elapsed.as_secs_f64() * 1e3 / frames;
@@ -2023,10 +2094,13 @@ mod tests {
     fn fullest() -> Numbers {
         let mut c = [0.0; COUNTERS];
         (c[1], c[3], c[8], c[10]) = (1.0e6, 9_999_900.0, 99_999.0, 999_999.0);
+        (c[GPU_SYNC_AT], c[MEM_DIFF_AT], c[PCIE_UP_AT], c[PCIE_RB_AT]) = (9_999_900.0, 9_999_900.0, 999_900_000.0, 999_900_000.0);
+        (c[VEH_RB_AT], c[BAR_EMIT_AT], c[BAR_COAL_AT]) = (99_999.0, 999_999.0, 999_999.0);
         Numbers {
             ms: 9999.9,
             worst: 99_999.0,
             cost: 99_999.0,
+            title_cpu_ms: Some(9999.9),
             c,
             pc: Pc { cpu_game: 100.0, cpu_pc: 100.0, free: 127 << 30, total: 128 << 30, commit_left: 199 << 30 },
             private: 99 << 30,
@@ -2061,8 +2135,8 @@ mod tests {
         }
     }
 
-    const ALL: Parts = Parts { fps: true, game: true, picture: true, gpu: true, memory: true, cpu: true, specs: true, cost: true, graphs: true };
-    const NONE: Parts = Parts { fps: false, game: false, picture: false, gpu: false, memory: false, cpu: false, specs: false, cost: false, graphs: false };
+    const ALL: Parts = Parts { fps: true, game: true, picture: true, gpu: true, memory: true, cpu: true, telemetry: true, specs: true, cost: true, graphs: true };
+    const NONE: Parts = Parts { fps: false, game: false, picture: false, gpu: false, memory: false, cpu: false, telemetry: false, specs: false, cost: false, graphs: false };
 
     /// Every part shows its rows, and only while it is on; a line lies between two parts,
     /// never first or last.
@@ -2096,11 +2170,12 @@ mod tests {
         assert!(below(&n, Parts { graphs: false, ..ALL }).is_empty());
         assert_eq!(names(&below(&Numbers { card: None, ..fullest() }, ALL)), ["SUBMIT"]);
         assert_eq!(labels(Parts { cpu: true, ..NONE }), ["CPU GAME", "CPU PC", "FREE RAM", "RAM + PAGE FILE LEFT", "SHADERS"]);
+        assert_eq!(labels(Parts { telemetry: true, ..NONE }), ["CPU FRAME", "GPU SYNC", "MEM DIFF", "PCIE UP", "PCIE RB", "VEH FAULTS", "BAR EMITTED", "BAR COALESCED"]);
         assert_eq!(labels(Parts { specs: true, ..NONE }), ["LINE 40"; 4]);
         assert_eq!(labels(Parts { cost: true, ..NONE }), ["THIS PANEL"]);
         assert_eq!(labels(Parts { fps: true, cost: true, ..NONE }), ["FPS", "FRAME", "LONGEST", "-", "THIS PANEL"]);
         let all = labels(ALL);
-        assert_eq!(all.iter().filter(|l| *l == "-").count(), 7);
+        assert_eq!(all.iter().filter(|l| *l == "-").count(), 8);
         assert!(all.first().is_some_and(|l| l != "-") && all.last().is_some_and(|l| l != "-"));
         // Without DLSS there is no scene's size, and the size shown is the picture's.
         let plain = rows(&Numbers { scene: None, output: [1920, 1080], hdr: None, ..fullest() }, Parts { picture: true, ..NONE });

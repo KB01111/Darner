@@ -223,7 +223,10 @@ unsafe fn buffer_barriers(list: &HostList, barriers: &[D3D12_BUFFER_BARRIER]) ->
     }];
     // SAFETY: caller guarantees open list and live buffer resources.
     unsafe { list7.Barrier(&group) };
-    NARROW_STATS[0].fetch_add(barriers.len() as u64, Ordering::Relaxed);
+    let n = barriers.len() as u64;
+    NARROW_STATS[0].fetch_add(n, Ordering::Relaxed);
+    crate::telemetry::add_barriers_emitted(n);
+    crate::telemetry::add_barriers_coalesced(n);
     true
 }
 

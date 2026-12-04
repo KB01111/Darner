@@ -44,6 +44,9 @@ walkdir = "2.5.1"
 tempfile = "3.27.0"
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
+# Opt-in Tracy profiler client (`profile-tracy` feature; manual lifetime + on-demand so
+# `--all-features` tests never start background threads unless `darner_core::profile::start()` is called).
+tracy-client = { version = "0.19.1", default-features = false, features = ["enable", "ondemand", "manual-lifetime", "only-localhost"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -105,6 +105,7 @@ impl Cache {
 
     /// Returns the cached output for `input`, converting it first if needed.
     pub fn get_or_convert(&self, converter: &dyn Converter, input: &[u8]) -> Result<PathBuf> {
+        let _tracy = darner_core::profile_span!("pipeline::cache::get_or_convert");
         let key = CacheKey::new(converter, input);
         let path = self.path_for(&key);
         if let Ok(meta) = std::fs::metadata(&path)
@@ -131,10 +132,12 @@ impl Cache {
 
     /// Convert and atomically publish without looking for an existing entry.
     pub fn convert_and_store(&self, key: &CacheKey, converter: &dyn Converter, input: &[u8]) -> Result<()> {
+        let _tracy = darner_core::profile_span!("pipeline::cache::convert_and_store");
         Self::publish(&self.path_for(key), converter, input)
     }
 
     fn publish(path: &Path, converter: &dyn Converter, input: &[u8]) -> Result<()> {
+        let _tracy = darner_core::profile_span!("pipeline::cache::publish");
         let output = converter
             .convert(input)
             .with_context(|| format!("converter {} v{}", converter.id(), converter.version()))?;

@@ -10010,6 +10010,7 @@ impl Host {
                         let bytes: u64 = ranges.iter().map(|&(a, b)| (b - a) as u64).sum();
                         crate::shadow::CARD_STATS[0].fetch_add(bytes, Ordering::Relaxed);
                         crate::shadow::CARD_STATS[1].fetch_add(ranges.len() as u64, Ordering::Relaxed);
+                        crate::telemetry::add_pcie_upload_bytes(bytes);
                         #[cfg(feature = "diagnostics")]
                         traffic::moved(traffic::UP, shadow.span(), ranges.iter().copied());
                         if own.is_none() && before.is_some() && !ranges.is_empty() {
@@ -10983,6 +10984,7 @@ impl Host {
             CARD_STATS[4].fetch_add(total, Ordering::Relaxed);
             CARD_STATS[5].fetch_add(1, Ordering::Relaxed);
             CARD_STATS[6].fetch_add(us, Ordering::Relaxed);
+            crate::telemetry::add_pcie_readback_bytes(total);
         }
         let merging = std::time::Instant::now();
         let _merging = crate::timeline::span("landing: merging fetched pieces");
@@ -11368,6 +11370,7 @@ impl Host {
                 CARD_STATS[4].fetch_add(total, Ordering::Relaxed);
                 CARD_STATS[5].fetch_add(1, Ordering::Relaxed);
                 CARD_STATS[6].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
+                crate::telemetry::add_pcie_readback_bytes(total);
             }
             if wide_merge() && pieces.len() >= 8 {
                 // The pieces are apart from one another (each its own bytes
@@ -11618,6 +11621,7 @@ impl Host {
         let Showing { chain, tearing, frame, presenting, called } = s;
         // (The call's time is counted from here, not from its publishing.)
         let called = called.map(|_| std::time::Instant::now());
+        let show_span = darner_core::profile_span!("host::present_published");
         // SAFETY: our own live swap chain; nothing else calls it until this
         // has returned (the next present waits for what is published).
         let shown = unsafe { chain.Present(0, if tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }) };
@@ -11625,6 +11629,10 @@ impl Host {
         // the presents after it too, as on the line's thread.)
         // SAFETY: as above.
         let retry = (shown.is_err() && tearing).then(|| unsafe { chain.Present(0, DXGI_PRESENT(0)) }.0);
+        show_span.end();
+        if shown.is_ok() || retry.is_some_and(|code| code >= 0) {
+            darner_core::profile::frame_mark();
+        }
         crate::streamline::present_returned(called);
         crate::streamline::present_ends(presenting);
         crate::streamline::fsr::presented(&chain, frame);
@@ -12001,6 +12009,7 @@ impl Host {
             }
         }
         let called = std::time::Instant::now();
+        let _submit_span = darner_core::profile_span!("host::submit");
         #[cfg(feature = "diagnostics")]
         crate::copystat::submission_begins();
         // One submission at a time from preparation to copy-back: snapshots
@@ -18687,8 +18696,13 @@ mod present_aside {
         }
         let paced = pace.wait(&job.chain, job.scene);
         let called = began.map(|_| stamp());
+        let show_span = darner_core::profile_span!("host::present_aside");
         // SAFETY: the swap chain's own call, by the one thread that uses it now.
         let shown = unsafe { job.chain.Present(0, if job.tearing && !paced { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }) };
+        show_span.end();
+        if shown.is_ok() {
+            darner_core::profile::frame_mark();
+        }
         pace.presented();
         if let (Some(began), Some(called)) = (began, called) {
             let returned = stamp();
@@ -18710,7 +18724,10 @@ mod present_aside {
         if shown.is_err() && job.tearing {
             tracing::warn!(code = %shown, frame = job.frame, "a present shown at once was refused; presenting at the next refresh for the rest of the run");
             // SAFETY: as above.
-            let _ = unsafe { job.chain.Present(0, DXGI_PRESENT(0)) };
+            let retry = unsafe { job.chain.Present(0, DXGI_PRESENT(0)) };
+            if retry.is_ok() {
+                darner_core::profile::frame_mark();
+            }
             refused = true;
         } else if shown.is_err() {
             static SAID: std::sync::Once = std::sync::Once::new();
@@ -19053,8 +19070,16 @@ impl Presenter {
                 present_aside::hand(self.swap_chain.clone(), self.presents_tearing, frame);
                 windows::core::HRESULT(0)
             }
-            // SAFETY: our own live swap chain, under the presenter's lock.
-            _ => unsafe { self.swap_chain.Present(0, if self.presents_tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }) },
+            _ => {
+                let show_span = darner_core::profile_span!("host::present");
+                // SAFETY: our own live swap chain, under the presenter's lock.
+                let shown = unsafe { self.swap_chain.Present(0, if self.presents_tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }) };
+                show_span.end();
+                if shown.is_ok() {
+                    darner_core::profile::frame_mark();
+                }
+                shown
+            }
         };
         let mut retry = None;
         if shown.is_err() && self.presents_tearing {
@@ -19064,6 +19089,9 @@ impl Presenter {
             self.presents_tearing = false;
             // SAFETY: as above.
             retry = Some(unsafe { self.swap_chain.Present(0, DXGI_PRESENT(0)) }.0);
+            if retry.is_some_and(|code| code >= 0) {
+                darner_core::profile::frame_mark();
+            }
         } else if shown.is_err() && !self.present_refused {
             self.present_refused = true;
             tracing::warn!(code = %shown, frame, "a present was refused (logged once)");

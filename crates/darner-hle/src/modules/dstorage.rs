@@ -1461,6 +1461,7 @@ fn work(scheduler: &'static Scheduler) {
         drop(lanes);
         let started = std::time::Instant::now();
         let traced = Traced::start(&job);
+        let _tracy = darner_core::profile_span!("dstorage::work");
         let reading = darner_gpu::timeline::span("streaming: a request");
         // With `staging_next`, the staging goes back once the source is
         // read; the rest of the request still runs on this worker.
@@ -2275,6 +2276,7 @@ fn queue(this: QueueRef, command: Command) {
 /// the pages are mapped just before, also those under addresses without a
 /// list (memory only the CPU sees).
 extern "system" fn submit(this: QueueRef) {
+    let _tracy = darner_core::profile_span!("dstorage::submit");
     let _called = darner_gpu::timeline::span("the title's DirectStorage Submit");
     // SAFETY: as above.
     let id = unsafe { &*this }.state.id;
@@ -2444,6 +2446,7 @@ fn damaged_file(path: &str, offset: u64) {
 /// Reads, inflates and/or unpacks, and writes one request.
 /// `landed` is called once the source of a decoded read is read.
 fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
+    let _tracy = darner_core::profile_span!("dstorage::execute");
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| {
         tracing::warn!(
@@ -2492,9 +2495,12 @@ fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
         source
     };
     into_destination(request, size, |out| match tables {
-        Some(tables) => bcpack::decode(bc, &source, out, tables)
-            .map(|()| out.len())
-            .map_err(|e| fail(INVALID_DATA, &e.to_string())),
+        Some(tables) => {
+            let _tracy = darner_core::profile_span!("dstorage::bcpack::decode");
+            bcpack::decode(bc, &source, out, tables)
+                .map(|()| out.len())
+                .map_err(|e| fail(INVALID_DATA, &e.to_string()))
+        }
         None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
     })?;
     tracing::trace!(
@@ -2510,6 +2516,7 @@ fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
 /// that ends short of `out` passes: the title's chunks fill it exactly, and
 /// nothing says that is required.
 fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    let _tracy = darner_core::profile_span!("dstorage::inflate");
     thread_local! {
         static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
             std::cell::RefCell::new(zlib_rs::Inflate::new(true, 15));
@@ -2596,6 +2603,7 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
 fn read_source(request: &Request) -> Result<Held, HRESULT> {
+    let _tracy = darner_core::profile_span!("dstorage::read_source");
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `size` bytes until completion.
@@ -2876,6 +2884,7 @@ fn into_destination(
     len: usize,
     mut fill: impl FnMut(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
+    let _tracy = darner_core::profile_span!("dstorage::into_destination");
     if request.options & PAGE_DESTINATION == 0 {
         // Raw reads land through the kernel, which does not fault into the
         // GPU side's guard on title buffers; open them first, and until the

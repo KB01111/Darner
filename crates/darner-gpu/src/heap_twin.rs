@@ -291,6 +291,7 @@ pub(crate) fn sync(needed: u64) {
     if !active() {
         return;
     }
+    let _span = darner_core::profile_span!("heap_twin::sync");
     let ours = OURS.swap(false, SeqCst);
     if covered(ours, needed, SYNCED.load(SeqCst)) {
         STATS[5].fetch_add(1, Relaxed);
@@ -511,6 +512,7 @@ fn sync_run(t: &Twin, from: usize, to: usize, since: u64) -> Option<u64> {
         copied += ((b - a) / 4096) as u64;
     }
     STATS[1].fetch_add(copied, Relaxed);
+    crate::telemetry::add_pcie_upload_bytes(copied * 4096);
     Some(now)
 }
 

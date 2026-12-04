@@ -2503,6 +2503,7 @@ pub(crate) fn submitted(id: u64, camera: Option<fsr::camera::Recording>) {
 /// title's list is now). Whether it recorded anything.
 fn evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
     let Some(plan) = PLAN.get() else { return false };
+    let _span = darner_core::profile_span!("streamline::evaluate");
     let camera = up.camera;
     let fail = |why: &str| {
         FAILED.fetch_add(1, Relaxed);
@@ -3109,6 +3110,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
     if !fg_ready && !reflex_ready {
         return None;
     }
+    let _span = darner_core::profile_span!("streamline::present_begins");
     // The tagged textures' states are those the submissions before this
     // present left: only the line of submissions orders the two.
     let line_ok = crate::queue::line_on() || CHECKING.load(Relaxed);

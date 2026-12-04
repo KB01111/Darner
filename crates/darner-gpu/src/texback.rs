@@ -621,6 +621,7 @@ pub(crate) fn land(back: &Back) {
         return;
     }
     let (at, end) = back.range();
+    crate::telemetry::add_pcie_readback_bytes(back.footprints.total);
     let size = end - at;
     let data = back.buffer.data();
     let capacity = back.buffer.capacity() as usize;

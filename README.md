@@ -1349,6 +1349,7 @@ For logs and tests:
 | `DARNER_MENU_FPS` | 1000 (no cap), 120, 60, 30, or any number 1 to 1000 | 1000 (no cap) | The frame rate cap saved by the F1 menu: the most frames per second shown. 30 is what the console runs at. Also in F1: PICTURE > FRAME RATE CAP. | A cap never raises fps; one the PC always reaches keeps pacing even and the card cooler and quieter. |
 | `DARNER_PACE` | a number of display refreshes (0 to 64), or auto | 0 (off: each frame shown as soon as it is ready) | Shows every frame for exactly this many refreshes of your display, for even pacing on screens without G-SYNC or FreeSync (at 240 Hz, 8 is 30 fps). auto starts near 30 fps and adjusts to what the PC keeps up with. The game is held to that rate. | Caps the frame rate; smoother pacing (94% of frames exactly on time at 8 in one test). |
 | `DARNER_PANEL` | 0, 1 | 0 (off) | The panel of numbers in the top corner: frame times, card and memory use, what was skipped or waited for. F3 shows or hides it while playing. Also in F1: STATS PANEL > STATS PANEL (F3). | Negligible. |
+| `DARNER_PANEL_TELEMETRY` | 0, 1 | 0 (off) | Adds title main-thread CPU time, memory-diff and GPU-wait time, estimated transfer traffic, lazy readback faults and counted barriers to F3. | Samples the title thread when the panel refreshes. |
 | `DARNER_PAUSE_IDLE_SECS` | a number of seconds; 0 = off | off (not set) | After this many seconds on the pause menu, the map or F1 with no input, the game is held to `DARNER_PAUSE_IDLE_FPS` (default 5, 1 to 30) and frame generation rests; any input or leaving the menu brings full speed back. By Escarribur (#318). | Less power and heat while away. |
 | `DARNER_TEARING` | 0 = off | on (not set, where Windows allows it) | Frames are shown as soon as they are ready instead of at the screen's next refresh. On a G-SYNC or FreeSync screen nothing tears; on others a frame may tear. 0 waits for the refresh. | On is faster: about 2 fps more for a window in front; 0 rounds frame times up to whole refreshes. |
 | `DARNER_UI_PCT` | a percent (50 or more) | by window height (117% at 1080p, 95 to 275%) | The size of the F1 menu and the F3 stats panel, in percent. | None. |
@@ -1508,6 +1509,13 @@ For logs and tests:
 
 <details><summary><b>Logs and diagnostics</b> (104 settings)</summary>
 
+For a CPU profile, build with `cargo build --release --locked -p darner --features profile-tracy`
+and connect Tracy Profiler to `127.0.0.1` during the run. The profile includes submission,
+memory sync, streaming, translation, pipeline creation and host presents. The CSV's
+[column descriptions](crates/darner-gpu/src/bench.rs) give the sources and units for the frame counters.
+With `darner play`, pass `--set DARNER_PANEL_TELEMETRY=1` to add these readings to F3 and
+`--set "DARNER_BENCH_CSV=D:\DarnerBench\baseline.csv"` to capture them. Choose a new CSV path outside the repository.
+
 For logs and tests:
 
 | Setting | Values | Default | What it does |
@@ -1515,7 +1523,7 @@ For logs and tests:
 | `DARNER_ASYNC_LOG` | 1 = on | off (not set) | Writes a log line each time the game starts, finishes and hands back one of its background (async) system calls, and names calls that stay pending too long. For tracking down hangs. |
 | `DARNER_ASYNC_LOG_MS` | a number of milliseconds | 5000 ms | With DARNER_ASYNC_LOG=1: how long a background call may stay pending before the log names it. |
 | `DARNER_BARRIER_STATS` | 1 = on | off (not set) | Logs the program's GPU barriers by kind, and how many of the game's waits for earlier shader writes were provably unneeded. |
-| `DARNER_BENCH_CSV` | a file path | not set | Writes every frame's number, time since start, frame time and draw count to a new CSV file at that path, for benchmarks. The file must not exist yet. |
+| `DARNER_BENCH_CSV` | a file path | not set | Writes a new CSV with frame times, draws, title-thread CPU time, memory, estimated transfer traffic and barrier counts. Also works in ordinary builds. |
 | `DARNER_BOOK` | 0 = off | on whenever DARNER_D3D12_DRED or DARNER_SLOT_CHECK is on | Keeps a record of every card memory allocation, so a device loss (driver reset) report can name what was at the faulting address. 0 keeps none. Decoding is for AMD cards; on others nothing is named. Only in diagnostics builds, not in the release darner.exe. |
 | `DARNER_BVH_TRACE` | 1 = on | off (not set) | Logs the ray-tracing structure copies whose size never arrived or was stale, and copies that landed on top of others. |
 | `DARNER_CALL_STATS` | 1 = on | off (not set) | Counts the game's drawing calls by kind and how long they take, for the log. Only in diagnostics builds, not in the release darner.exe. |

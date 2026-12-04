@@ -83,6 +83,12 @@ static ACTIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// A fault whose own slot says `f` waits for `f.max(this)`.
 static LATEST_SUBMITTED_FENCE: AtomicU64 = AtomicU64::new(0);
 
+/// Monotonic total of VEH lazy readback faults handled (read + write).
+#[inline]
+pub(crate) fn veh_readback_faults() -> u64 {
+    crate::telemetry::veh_readback_faults()
+}
+
 /// Fast lock-free early exit for every path that would otherwise ask about
 /// ownership: two nanoseconds when nothing is owned, or the switch is off.
 #[inline]
@@ -494,6 +500,7 @@ unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
     STATS[if write { 2 } else { 1 }].fetch_add(1, Ordering::Relaxed);
     lazy_back::faulted(write);
     if materialize_block(block, true, write) {
+        crate::telemetry::add_veh_readback_faults(1);
         EXCEPTION_CONTINUE_EXECUTION
     } else {
         EXCEPTION_CONTINUE_SEARCH
@@ -514,8 +521,10 @@ fn wait_host(value: u64) {
         let Ok(event) = CreateEventW(None, false, false, None) else {
             return;
         };
+        let waiting = std::time::Instant::now();
         if fence.SetEventOnCompletion(value, event).is_ok() {
             let _ = WaitForSingleObject(event, INFINITE);
+            crate::telemetry::add_gpu_sync_wait_us(waiting.elapsed().as_micros() as u64);
         }
         let _ = CloseHandle(event);
     }
@@ -544,6 +553,7 @@ fn read_back(entry: &Entry, at: usize, was_write: bool, aliases: &[(usize, u32)]
         if !engine.copy(&entry.shadow.buffer, entry.card_off as u64) {
             break 'read false;
         }
+        crate::telemetry::add_pcie_readback_bytes(BLOCK as u64);
         // SAFETY: the staging buffer is `BLOCK` bytes, mapped for the
         // engine's life, and the `COPY` queue has finished.
         let bytes = unsafe { std::slice::from_raw_parts(engine.bytes.cast_const(), BLOCK) };

@@ -260,6 +260,7 @@ pub(crate) fn translation() -> [u8; 32] {
 /// not translate. The host is opened first, as a run does: what the card
 /// can do decides the form of some programs.
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
+    let _span = darner_core::profile_span!("shader_cache::precompile");
     let _ = crate::host::host();
     let misses = MISSES.load(Ordering::Relaxed);
     host_shader(container)?;
@@ -328,6 +329,7 @@ fn worker_turn() -> Option<Turn<'static>> {
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
+    let _span = darner_core::profile_span!("shader_cache::host_shader");
     shader_variant(container, None)
 }
 
@@ -455,6 +457,7 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
         1
     }
     fn convert(&self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
+        let _span = darner_core::profile_span!("shader_cache::translate");
         let shader = (self.translate)(&input[32..]).map_err(anyhow::Error::msg)?;
         let encoded = encode(&shader);
         *self.produced.lock().unwrap_or_else(|e| e.into_inner()) = Some(shader);
@@ -468,6 +471,7 @@ fn cached(
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
+    let _span = darner_core::profile_span!("shader_cache::cached");
     let input = [&build[..], container].concat();
     let mut converter = Translate {
         translate,

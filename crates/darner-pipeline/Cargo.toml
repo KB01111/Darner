@@ -16,5 +16,9 @@ tracing.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[features]
+# Opt-in Tracy profiling zones (`darner_core::profile`).
+profile-tracy = ["darner-core/profile-tracy"]
+
 [lints]
 workspace = true

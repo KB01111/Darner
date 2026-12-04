@@ -2585,6 +2585,7 @@ pub extern "system" fn XMemMapPhysicalPages(
 /// [`XMemMapPhysicalPages`]; `lazy`: views are mapped on the host when first
 /// touched ([`lazy_views`], [`soft_views`]).
 fn map_pages(address: *mut c_void, n: usize, pages: *const usize, lazy: bool) -> *mut c_void {
+    let _tracy = darner_core::profile_span!("xmem::map_pages");
     let base = address as usize;
     // In the private graphics heap ([`private_heap`]): its memory stays, the
     // physical pages the title gives for it stay unused.
@@ -2684,6 +2685,7 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
     n: usize,
     pages: *const usize,
 ) -> BOOL {
+    let _tracy = darner_core::profile_span!("xmem::XMemMapPhysicalPagesScatter");
     if addresses.is_null() {
         return 0;
     }
@@ -4459,6 +4461,7 @@ fn materialize_for(at: usize, len: usize, touch: Touch) -> bool {
     if !maybe_lazy(at, len.max(1)) {
         return false;
     }
+    let _tracy = darner_core::profile_span!("xmem::materialize_for");
     let end = at.saturating_add(len.max(1));
     let overlapping = |lazy: &BTreeMap<usize, (usize, Slice)>| -> Vec<usize> {
         lazy.range(..end).rev().take_while(|&(&base, view)| base + view.0 > at).map(|(&base, _)| base).collect()

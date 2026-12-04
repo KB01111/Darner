@@ -12,7 +12,12 @@ pub mod i18n;
 pub mod logging;
 pub mod pad;
 pub mod policy;
+pub mod profile;
 pub mod renamed;
+
+#[doc(hidden)]
+#[cfg(feature = "profile-tracy")]
+pub use tracy_client as __tracy_client;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};

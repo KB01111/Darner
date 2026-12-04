@@ -321,6 +321,9 @@ pub mod upscale_fallback;
 mod sharpen;
 mod stall;
 mod switch;
+pub(crate) mod telemetry;
+#[cfg(windows)]
+pub use telemetry::record_title_main;
 mod hot;
 // Also in builds with the `ab` feature alone (A/B in a release build). Public (hidden) so that
 // `toggled!` and `asked_for!`, which reach `$crate::ab`, work in the crates that use darner-gpu.

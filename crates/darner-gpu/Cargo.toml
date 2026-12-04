@@ -36,6 +36,8 @@ bench-remote = []
 # The frame recorder (`DARNER_RECORD`, crate::replay::record) without the rest of diagnostics:
 # the offline player stays in diagnostics builds.
 record = []
+# Opt-in Tracy profiling zones (`darner_core::profile`).
+profile-tracy = ["darner-core/profile-tracy", "darner-pipeline/profile-tracy"]
 
 [lints]
 workspace = true
