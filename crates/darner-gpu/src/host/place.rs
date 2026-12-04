@@ -225,8 +225,9 @@ unsafe fn buffer_barriers(list: &HostList, barriers: &[D3D12_BUFFER_BARRIER]) ->
     unsafe { list7.Barrier(&group) };
     let n = barriers.len() as u64;
     NARROW_STATS[0].fetch_add(n, Ordering::Relaxed);
+    // Our own copy barriers scoped to the buffers, in place of a global one: emitted, but no
+    // guest barrier was coalesced here (`barriers_coalesced` counts the title's).
     crate::telemetry::add_barriers_emitted(n);
-    crate::telemetry::add_barriers_coalesced(n);
     true
 }
 
