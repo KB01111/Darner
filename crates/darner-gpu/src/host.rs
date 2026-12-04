@@ -2213,6 +2213,161 @@ mod planned_budget_tests {
         assert_eq!(planned_budget(2300 * MB, None, 512 * MB), 2048 * MB);
         assert_eq!(planned_budget(1500 * MB, None, 512 * MB), 1500 * MB);
     }
+
+    /// Frame generation's share of the budget: a sixteenth, between 256 MB and 512 MB.
+    #[test]
+    fn frame_generation_is_left_a_sixteenth_of_the_budget_within_its_bounds() {
+        use super::framegen_reserve_of;
+        assert_eq!(framegen_reserve_of(3000 * MB), 256 * MB); // a 4 GB card's budget
+        assert_eq!(framegen_reserve_of(5600 * MB), 350 * MB); // 8 GB
+        assert_eq!(framegen_reserve_of(11_013 * MB), 512 * MB); // 12 GB
+        assert_eq!(framegen_reserve_of(15_209 * MB), 512 * MB); // 16 GB
+        assert_eq!(framegen_reserve_of(28_400 * MB), 512 * MB); // 32 GB
+    }
+
+    /// Frame generation's share and DLSS's failures together take a quarter of the budget at most.
+    #[test]
+    fn reserve_and_shed_together_take_a_quarter_at_most() {
+        use super::budget_after;
+        assert_eq!(budget_after(7200 * MB, 450 * MB, 0), (6750 * MB, false));
+        assert_eq!(budget_after(7200 * MB, 450 * MB, 2048 * MB), (5400 * MB, true));
+        assert_eq!(budget_after(11_200 * MB, 512 * MB, 2048 * MB), (8640 * MB, false));
+        assert_eq!(budget_after(4000 * MB, 0, 1024 * MB), (3000 * MB, true));
+        assert_eq!(budget_after(4000 * MB, 0, 512 * MB), (3488 * MB, false));
+        assert_eq!(budget_after(0, 512 * MB, 0), (0, true));
+    }
+
+    /// What DLSS's failures take off the budget grows in steps and stops.
+    #[test]
+    fn the_budget_comes_down_in_steps_for_dlss_and_no_further_than_the_most() {
+        let mut shed = 0;
+        let mut steps = 0;
+        while let Some(next) = super::dlss_shed_next(shed) {
+            assert_eq!(next - shed, super::DLSS_SHED_STEP);
+            shed = next;
+            steps += 1;
+        }
+        assert_eq!((shed, steps), (super::DLSS_SHED_MOST, 4));
+    }
+}
+
+/// What of a `budget` (bytes) of the card's memory is left free while frame generation runs and
+/// no limit is given (`DARNER_VRAM_BUDGET_MB`): a sixteenth, 256 MB at least and 512 MB at
+/// most (`DARNER_FRAMEGEN_RESERVE_MB=<n>` says another, 0: none). (From readmet3xt-lab/foxhound
+/// 5e44415, its `framegen_reserve`.) Frame generation makes its own textures at its first
+/// present and the system lowers the budget then (15,209 MB to 13,691 MB on a 16 GB card in
+/// foxhound#153's log); planned up to the whole budget, the card was full some 20 to 30 minutes
+/// in, DLSS answered "out of VRAM" for every upscaling and no generated frame was shown
+/// (foxhound#106, #169, #202). Small on purpose: an eighth took the texture park's line on a
+/// 12 GB card from some 10,300 MB to 8,630 MB and textures were made in the PC's memory. What a
+/// long session needs beyond this comes off the budget when DLSS does run out
+/// ([`dlss_out_of_memory`]).
+fn framegen_reserve(budget: u64) -> u64 {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        let mb = std::env::var("DARNER_FRAMEGEN_RESERVE_MB").ok()?.trim().parse::<u64>().ok()?;
+        tracing::info!(mb, "the card's memory left free for frame generation (DARNER_FRAMEGEN_RESERVE_MB)");
+        Some(mb << 20)
+    });
+    if !crate::streamline::framegen_planned() {
+        return 0;
+    }
+    let reserve = asked.unwrap_or_else(|| framegen_reserve_of(budget));
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if reserve != 0 && !SAID.swap(true, Ordering::Relaxed) {
+        tracing::info!(
+            "frame generation is on: {} MB of the card's {} MB budget are left free for it (DARNER_FRAMEGEN_RESERVE_MB=0: none; DARNER_VRAM_BUDGET_MB sets the budget itself)",
+            reserve.min(budget / 2) >> 20,
+            budget >> 20
+        );
+    }
+    // (Never more than half: a small budget still plans with something.)
+    reserve.min(budget / 2)
+}
+
+/// [`framegen_reserve`]'s own rule for a `budget` in bytes.
+fn framegen_reserve_of(budget: u64) -> u64 {
+    (budget / 16).clamp(256 << 20, 512 << 20)
+}
+
+/// The budget planned with, from `base` (the system's, or the limit's), less frame generation's
+/// share `reserve` and what DLSS's failures took off it (`shed`), the two together a quarter of
+/// `base` at most; and whether that quarter held them back.
+fn budget_after(base: u64, reserve: u64, shed: u64) -> (u64, bool) {
+    let off = reserve.saturating_add(shed);
+    let most = base / 4;
+    (base - off.min(most), off > most)
+}
+
+/// Bytes taken off the budget of the card's memory since DLSS ran out of it ([`dlss_out_of_memory`]).
+static DLSS_SHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One step of [`DLSS_SHED`], and the most it comes to.
+const DLSS_SHED_STEP: u64 = 512 << 20;
+const DLSS_SHED_MOST: u64 = 2048 << 20;
+
+/// DLSS answered "out of VRAM" for a run of upscalings (`crate::streamline` counts them): the
+/// budget is taken a step lower from now on, to 2,048 MB lower at most, so the texture park's
+/// line comes down and textures leave the card until DLSS has its memory again
+/// (`DARNER_DLSS_SHED=0`: the failures are only logged, as before). (From
+/// readmet3xt-lab/foxhound 5e44415.) Sessions on cards of 8 to 16 GB ran into this some 20 to 30
+/// minutes in and stayed in it, every upscaling past the budget (foxhound#169, #202, #100; here
+/// #788, an RTX 5060 8 GB with 6,985 upscalings in a row answered 39).
+pub(crate) fn dlss_out_of_memory() {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("DARNER_DLSS_SHED").is_none_or(|v| v != "0")) {
+        return;
+    }
+    DLSS_FINE.store(0, Ordering::Relaxed);
+    match DLSS_SHED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, dlss_shed_next) {
+        Ok(was) => tracing::warn!(
+            "DLSS is out of the card's memory: the budget is taken {} MB lower from now on (DARNER_DLSS_SHED=0: not)",
+            (was + DLSS_SHED_STEP) >> 20
+        ),
+        Err(_) => {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "DLSS is still out of the card's memory with the budget {} MB lower: no further step; a lower DARNER_VRAM_BUDGET_MB, DLSS mode or resolution is needed",
+                    DLSS_SHED_MOST >> 20
+                );
+            }
+        }
+    }
+}
+
+/// [`DLSS_SHED`] after one more step, `None` at the most.
+fn dlss_shed_next(shed: u64) -> Option<u64> {
+    (shed < DLSS_SHED_MOST).then_some(shed + DLSS_SHED_STEP)
+}
+
+/// Upscalings in a row that DLSS did without running out of memory, while some of the budget
+/// is taken off ([`DLSS_SHED`]).
+static DLSS_FINE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// So many upscalings in a row without "out of VRAM" (about a minute at 30 a second) give one
+/// step of [`DLSS_SHED`] back: taken off for good, a burst of failures while a scene loads left
+/// the card 2,048 MB short for the rest of the session (foxhound's review N4, 2026-12-01).
+const DLSS_GIVE_BACK_AFTER: u64 = 1800;
+
+/// DLSS did an upscaling within the budget: after [`DLSS_GIVE_BACK_AFTER`] of them in a row
+/// with some of the budget taken off, a step of it is given back. A step comes off again at the
+/// next run of failures.
+pub(crate) fn dlss_memory_fine() {
+    if DLSS_SHED.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    if DLSS_FINE.fetch_add(1, Ordering::Relaxed) + 1 < DLSS_GIVE_BACK_AFTER {
+        return;
+    }
+    DLSS_FINE.store(0, Ordering::Relaxed);
+    if let Ok(was) = DLSS_SHED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| s.checked_sub(DLSS_SHED_STEP)) {
+        tracing::info!(
+            "DLSS has had its memory for {DLSS_GIVE_BACK_AFTER} upscalings: {} MB of the budget given back, {} MB still taken off",
+            DLSS_SHED_STEP >> 20,
+            (was - DLSS_SHED_STEP) >> 20
+        );
+    }
 }
 
 /// The host if it has been made (never makes it).
@@ -21377,16 +21532,32 @@ impl Host {
         }
         // (`DARNER_VRAM_BUDGET_MB`: no more than that is taken as the budget; without it, a
         // small card is planned under its budget, [`small_card_headroom`])
-        let budget = planned_budget(own.Budget, vram_budget_cap(), small_card_headroom());
+        let planned = planned_budget(own.Budget, vram_budget_cap(), small_card_headroom());
         static SAID: std::sync::Once = std::sync::Once::new();
-        if budget < own.Budget && vram_budget_cap().is_none() {
+        if planned < own.Budget && vram_budget_cap().is_none() {
             SAID.call_once(|| {
                 tracing::info!(
                     system_mb = own.Budget >> 20,
-                    planned_mb = budget >> 20,
+                    planned_mb = planned >> 20,
                     "small card: planned under the system's budget (DARNER_SMALL_CARD_HEADROOM_MB=0 turns it off)"
                 );
             });
+        }
+        // Less frame generation's share when no limit is given ([`framegen_reserve`]), and what
+        // DLSS's "out of VRAM" took off it ([`dlss_out_of_memory`]): together a quarter at most.
+        let reserve = if vram_budget_cap().is_some() { 0 } else { framegen_reserve(planned) };
+        let shed = DLSS_SHED.load(Ordering::Relaxed);
+        let (budget, held) = budget_after(planned, reserve, shed);
+        if held {
+            static HELD_AT: AtomicU64 = AtomicU64::new(u64::MAX);
+            if HELD_AT.swap(shed, Ordering::Relaxed) != shed {
+                tracing::info!(
+                    "the card's budget is taken {} MB lower, a quarter of its {} MB, not the {} MB of frame generation's share and DLSS's failures together",
+                    (planned - budget) >> 20,
+                    planned >> 20,
+                    reserve.saturating_add(shed) >> 20
+                );
+            }
         }
         Some(([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage], own.Budget))
     }

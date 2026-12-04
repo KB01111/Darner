@@ -1389,6 +1389,51 @@ pub fn serving() -> bool {
     PLAN.get().is_some_and(|p| p.dlss || p.framegen) || fsr::noting()
 }
 
+/// Whether frame generation runs on the presents (DLSS's, or FSR 3's): it takes card memory of
+/// its own, which the budget leaves free (`crate::host`'s `framegen_reserve`).
+pub(crate) fn framegen_planned() -> bool {
+    PLAN.get().is_some_and(|p| p.framegen) || fsr::noting()
+}
+
+/// DLSS's "out of VRAM" answers in the present window of upscalings: the upscalings counted
+/// (high 32 bits) and those past the budget among them (low 32). [`OUT_OF_VRAM_STEP`] of them
+/// within [`OUT_OF_VRAM_WINDOW`] upscalings (about four seconds at 30 fps) take the budget a
+/// step down (`crate::host::dlss_out_of_memory`); a window without that many starts again.
+/// (From readmet3xt-lab/foxhound 5e44415: needing them all in a row, failures with a success
+/// between them never stepped it down.)
+static OUT_OF_VRAM_RUN: AtomicU64 = AtomicU64::new(0);
+const OUT_OF_VRAM_STEP: u64 = 30;
+const OUT_OF_VRAM_WINDOW: u64 = 120;
+
+/// [`OUT_OF_VRAM_RUN`] after one more upscaling (`out_of_vram`: DLSS answered so), and whether
+/// the budget comes a step down now.
+fn out_of_vram_next(state: u64, out_of_vram: bool) -> (u64, bool) {
+    let (seen, failed) = ((state >> 32) + 1, (state & 0xffff_ffff) + u64::from(out_of_vram));
+    if failed >= OUT_OF_VRAM_STEP {
+        return (0, true);
+    }
+    if seen >= OUT_OF_VRAM_WINDOW {
+        return (0, false);
+    }
+    ((seen << 32) | failed, false)
+}
+
+/// An upscaling's answer into [`OUT_OF_VRAM_RUN`]: the budget a step down when a window holds
+/// enough "out of VRAM"; one within the budget counts toward giving a step back.
+fn note_out_of_vram(out_of_vram: bool) {
+    let mut step = false;
+    let _ = OUT_OF_VRAM_RUN.fetch_update(Relaxed, Relaxed, |state| {
+        let (next, now) = out_of_vram_next(state, out_of_vram);
+        step = now;
+        Some(next)
+    });
+    if step {
+        crate::host::dlss_out_of_memory();
+    } else if !out_of_vram {
+        crate::host::dlss_memory_fine();
+    }
+}
+
 /// Whether DLSS is to take the title's upscale dispatches (`DARNER_DLSS=1`
 /// and Streamline loaded).
 /// The last frame DLSS upscaled: its mode, the scene's size, the output's,
@@ -2838,6 +2883,9 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
     let Some(over_budget) = evaluated(code) else {
         return Err(format!("slEvaluateFeature: {} ({code})", abi::result_name(code)));
     };
+    // Past the budget often enough within a window of upscalings: the budget comes down a step
+    // (and again after as many more, up to the host's most); within it for long, a step back.
+    note_out_of_vram(over_budget);
     if let Some(began) = began {
         spent(T_UPSCALE, began);
     }
@@ -4437,6 +4485,30 @@ mod card_tests {
 #[cfg(test)]
 mod failing_tests {
     use super::{Mode, OUT_OF_VRAM, abi, dlss_failing, evaluated, fsr_needs_dlss, most_generated, past_budget, state_read};
+
+    /// Thirty upscalings past the budget within a window of 120 step the budget down, even with
+    /// ones within it between them; a window with fewer starts again.
+    #[test]
+    fn upscalings_past_the_budget_within_a_window_step_the_budget_down() {
+        use super::{OUT_OF_VRAM_STEP, OUT_OF_VRAM_WINDOW, out_of_vram_next};
+        let mut state = 0;
+        let mut stepped = 0;
+        // Past the budget every other upscaling: the 30th of them is the 59th upscaling.
+        for i in 0..2 * OUT_OF_VRAM_STEP - 1 {
+            let (next, step) = out_of_vram_next(state, i % 2 == 0);
+            state = next;
+            stepped += u64::from(step);
+        }
+        assert_eq!((stepped, state), (1, 0));
+        // 29 past the budget in a window of 120: no step, and the window starts again.
+        let mut state = 0;
+        for i in 0..OUT_OF_VRAM_WINDOW {
+            let (next, step) = out_of_vram_next(state, i < OUT_OF_VRAM_STEP - 1);
+            assert!(!step);
+            state = next;
+        }
+        assert_eq!(state, 0);
+    }
 
     #[test]
     fn an_upscaling_with_the_card_past_its_budget_is_recorded() {
