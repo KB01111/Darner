@@ -1429,7 +1429,9 @@ fn note_out_of_vram(out_of_vram: bool) {
     });
     if step {
         crate::host::dlss_out_of_memory();
-    } else if !out_of_vram {
+    } else if out_of_vram {
+        crate::host::dlss_memory_not_fine();
+    } else {
         crate::host::dlss_memory_fine();
     }
 }

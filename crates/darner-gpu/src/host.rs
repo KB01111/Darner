@@ -2249,6 +2249,27 @@ mod planned_budget_tests {
         }
         assert_eq!((shed, steps), (super::DLSS_SHED_MOST, 4));
     }
+
+    /// An interspersed out-of-VRAM answer resets the consecutive in-budget streak so a step is not
+    /// given back while failures still occur.
+    #[test]
+    fn dlss_memory_not_fine_resets_give_back_streak() {
+        use std::sync::atomic::Ordering;
+        let prev_shed = super::DLSS_SHED.swap(super::DLSS_SHED_STEP, Ordering::Relaxed);
+        let prev_fine = super::DLSS_FINE.swap(0, Ordering::Relaxed);
+        for _ in 0..(super::DLSS_GIVE_BACK_AFTER - 1) {
+            super::dlss_memory_fine();
+        }
+        assert_eq!(super::DLSS_SHED.load(Ordering::Relaxed), super::DLSS_SHED_STEP);
+        super::dlss_memory_not_fine();
+        assert_eq!(super::DLSS_FINE.load(Ordering::Relaxed), 0);
+        // One more good frame does not give the step back because the streak restarted.
+        super::dlss_memory_fine();
+        assert_eq!(super::DLSS_SHED.load(Ordering::Relaxed), super::DLSS_SHED_STEP);
+        assert_eq!(super::DLSS_FINE.load(Ordering::Relaxed), 1);
+        super::DLSS_SHED.store(prev_shed, Ordering::Relaxed);
+        super::DLSS_FINE.store(prev_fine, Ordering::Relaxed);
+    }
 }
 
 /// What of a `budget` (bytes) of the card's memory is left free while frame generation runs and
@@ -2368,6 +2389,12 @@ pub(crate) fn dlss_memory_fine() {
             (was - DLSS_SHED_STEP) >> 20
         );
     }
+}
+
+/// One upscaling answered "out of VRAM" without yet reaching a full shed window: the run of
+/// consecutive in-budget upscalings toward giving a step back starts again.
+pub(crate) fn dlss_memory_not_fine() {
+    DLSS_FINE.store(0, Ordering::Relaxed);
 }
 
 /// The host if it has been made (never makes it).

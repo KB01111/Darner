@@ -371,13 +371,14 @@ fn parts() -> Parts {
 }
 
 /// The counters read for it. They grow, and go back to 0 with the frame-rate
-/// line (right behind a look of ours).
+/// line (right behind a look of ours). The trailing `bool` records whether the
+/// optional telemetry slots (`GPU_SYNC_AT..`) were sampled in this snapshot.
 #[derive(Clone, Copy)]
-struct Counters([u64; COUNTERS], Option<u64>);
+struct Counters([u64; COUNTERS], Option<u64>, bool);
 
 impl Default for Counters {
     fn default() -> Self {
-        Counters([0; COUNTERS], None)
+        Counters([0; COUNTERS], None, false)
     }
 }
 
@@ -392,6 +393,19 @@ const PCIE_RB_AT: usize = AFTER_AT + 4;
 const VEH_RB_AT: usize = AFTER_AT + 5;
 const BAR_EMIT_AT: usize = AFTER_AT + 6;
 const BAR_COAL_AT: usize = AFTER_AT + 7;
+
+/// Title main-thread CPU time per sampled frame interval, in milliseconds.
+///
+/// `frames` includes the baseline present that captured `before`, so the
+/// measured CPU delta spans `frames - 1` frame intervals.
+fn title_cpu_ms(before: Option<u64>, now: Option<u64>, frames: u32) -> Option<f64> {
+    let intervals = frames.saturating_sub(1);
+    if intervals == 0 {
+        return None;
+    }
+    now.zip(before)
+        .map(|(now, before)| now.saturating_sub(before) as f64 / (f64::from(intervals) * 1000.0))
+}
 
 impl Counters {
     fn now(telemetry: bool) -> Counters {
@@ -420,7 +434,7 @@ impl Counters {
         }
         all[AFTER_AT] = super::total(&super::AFTER_SEND, &super::AFTER_SEND_TAKEN);
         if !telemetry {
-            return Counters(all, None);
+            return Counters(all, None, false);
         }
         all[GPU_SYNC_AT] = super::total(&super::SUBMISSION_US[1], &super::SUBMISSION_TAKEN[1])
             .wrapping_add(crate::telemetry::gpu_sync_wait_us());
@@ -438,7 +452,7 @@ impl Counters {
         all[VEH_RB_AT] = crate::gpu_owned::veh_readback_faults();
         all[BAR_EMIT_AT] = crate::telemetry::barriers_emitted();
         all[BAR_COAL_AT] = crate::telemetry::barriers_coalesced();
-        Counters(all, crate::telemetry::title_cpu_us())
+        Counters(all, crate::telemetry::title_cpu_us(), true)
     }
 
     /// What came since `before`, per frame.
@@ -1429,8 +1443,14 @@ impl Panel {
         let frames = f64::from(self.frames);
         let parts = parts();
         let counters = Counters::now(parts.telemetry);
+        if parts.telemetry && !self.before.2 {
+            // Telemetry was switched on (e.g. via `DARNER_AB`) after `self.before` was sampled
+            // without it: re-baseline instead of reporting process-lifetime totals as one interval.
+            (self.since, self.last, self.frames, self.worst, self.before) = (now, now, 1, 0.0, counters);
+            return;
+        }
         let c = counters.since(self.before, frames);
-        let title_cpu_ms = counters.1.zip(self.before.1).map(|(now, before)| now.saturating_sub(before) as f64 / (frames * 1000.0));
+        let title_cpu_ms = title_cpu_ms(self.before.1, counters.1, self.frames);
         self.before = counters;
         let cost = self.cost.as_secs_f64() * 1e6 / frames;
         let ms = elapsed.as_secs_f64() * 1e3 / frames;
@@ -2456,6 +2476,19 @@ mod tests {
         (a.0[1], b.0[1]) = (50, 20);
         let c = b.since(a, 10.0);
         assert_eq!((c[0], c[1]), (2.0, 2.0));
+    }
+
+    #[test]
+    fn title_cpu_ms_divides_by_sampled_intervals() {
+        // Two presents establish one interval: 100 ms delta -> 100.0 ms/frame, not 50.0.
+        assert_eq!(title_cpu_ms(Some(10_000), Some(110_000), 2), Some(100.0));
+        // Six presents establish five intervals: 100 ms delta -> 20.0 ms/frame.
+        assert_eq!(title_cpu_ms(Some(10_000), Some(110_000), 6), Some(20.0));
+        // Zero intervals or missing samples produce None.
+        assert_eq!(title_cpu_ms(Some(10_000), Some(110_000), 1), None);
+        assert_eq!(title_cpu_ms(Some(10_000), Some(110_000), 0), None);
+        assert_eq!(title_cpu_ms(None, Some(110_000), 2), None);
+        assert_eq!(title_cpu_ms(Some(10_000), None, 2), None);
     }
 
     /// The start's notice holds its lines at every scale: the longest across its box (a

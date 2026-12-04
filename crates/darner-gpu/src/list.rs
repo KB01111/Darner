@@ -3771,7 +3771,7 @@ pub(crate) struct CompactBarrier {
 }
 
 pub(crate) enum PackedGroups {
-    Skip,
+    Skip(u64),
     Global,
     Narrow(Vec<CompactBarrier>),
 }
@@ -3904,12 +3904,13 @@ fn push_scoped_global(out: &mut Vec<CompactBarrier>, sync_before: u32, sync_afte
 /// indicating that the call can be skipped or needs a global fallback.
 pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups {
     if count == 0 {
-        return PackedGroups::Skip;
+        return PackedGroups::Skip(0);
     }
     if groups.is_null() || count > 256 {
         return PackedGroups::Global;
     }
     let mut out = Vec::new();
+    let mut skipped = 0u64;
     let group_ptr = groups.cast::<TitleBarrierGroup>();
     for g in 0..count as usize {
         // SAFETY: title passed `count` barrier groups (`count <= 256`, non-null).
@@ -3928,6 +3929,8 @@ pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups
                     let b = unsafe { p.add(i).read_unaligned() };
                     if global_barrier_needs_host(b.sync_before, b.sync_after, b.access_before, b.access_after) {
                         push_scoped_global(&mut out, b.sync_before, b.sync_after);
+                    } else {
+                        skipped += 1;
                     }
                 }
             }
@@ -3937,7 +3940,9 @@ pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups
                     // SAFETY: title passed `group.num` texture barriers (`<= 4096`, non-null).
                     let b = unsafe { p.add(i).read_unaligned() };
                     match classify_texture_barrier(b.sync_before, b.sync_after, b.access_before, b.access_after) {
-                        TextureBarrierKind::Skip => {}
+                        TextureBarrierKind::Skip => {
+                            skipped += 1;
+                        }
                         TextureBarrierKind::ScopedGlobal => {
                             push_scoped_global(&mut out, b.sync_before, b.sync_after);
                         }
@@ -3973,6 +3978,8 @@ pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups
                             _pad: 0,
                             resource: b.resource,
                         });
+                    } else {
+                        skipped += 1;
                     }
                 }
             }
@@ -3980,7 +3987,7 @@ pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups
         }
     }
     if out.is_empty() {
-        PackedGroups::Skip
+        PackedGroups::Skip(skipped)
     } else {
         PackedGroups::Narrow(out)
     }
@@ -4295,10 +4302,10 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         if crate::host::place::narrow_groups() {
             if !groups.is_null() {
                 match pack_barrier_groups(count, groups) {
-                    PackedGroups::Skip => {
+                    PackedGroups::Skip(skipped) => {
                         with_state(this, |_, state| state.synced());
                         crate::host::place::NARROW_STATS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        crate::telemetry::add_barriers_coalesced(1);
+                        crate::telemetry::add_barriers_coalesced(skipped);
                         return;
                     }
                     PackedGroups::Narrow(items) => {
@@ -5060,7 +5067,49 @@ mod tests {
             num: 1,
             ptr: (&raw const tex_read_to_read).cast(),
         };
-        assert!(matches!(pack_barrier_groups(1, (&raw const group).cast()), PackedGroups::Skip));
+        assert!(matches!(pack_barrier_groups(1, (&raw const group).cast()), PackedGroups::Skip(1)));
+
+        let three_reads = [
+            TitleTextureBarrier {
+                sync_before: 0x10,
+                sync_after: 0x200,
+                access_before: 0x80,
+                access_after: 0x800,
+                layout_before: 5,
+                layout_after: 6,
+                resource: std::ptr::null(),
+                subresources: [0; 6],
+                flags: 0,
+            },
+            TitleTextureBarrier {
+                sync_before: 0x10,
+                sync_after: 0x200,
+                access_before: 0x80,
+                access_after: 0x800,
+                layout_before: 5,
+                layout_after: 6,
+                resource: std::ptr::null(),
+                subresources: [0; 6],
+                flags: 0,
+            },
+            TitleTextureBarrier {
+                sync_before: 0x10,
+                sync_after: 0x200,
+                access_before: 0x80,
+                access_after: 0x800,
+                layout_before: 5,
+                layout_after: 6,
+                resource: std::ptr::null(),
+                subresources: [0; 6],
+                flags: 0,
+            },
+        ];
+        let multi_skip = TitleBarrierGroup {
+            kind: 1,
+            num: 3,
+            ptr: three_reads.as_ptr().cast(),
+        };
+        assert!(matches!(pack_barrier_groups(1, (&raw const multi_skip).cast()), PackedGroups::Skip(3)));
 
         let fake_res = 0x1234usize as This;
         let tex_uav_to_uav = TitleTextureBarrier {

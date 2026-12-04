@@ -611,6 +611,9 @@ static OLD_BYTES_SAVED: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn land(back: &Back) {
     static COPIED: AtomicU64 = AtomicU64::new(0);
     static STALE: AtomicU64 = AtomicU64::new(0);
+    // The GPU readback copy has already transferred these bytes over PCIe before `land` runs,
+    // even if the title allocation changed while the copy was in flight.
+    crate::telemetry::add_pcie_readback_bytes(back.footprints.total);
     let _mapping = crate::watch::title_memory_reading();
     let _ticket_guard = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
     if !back.ticket.valid.load(Ordering::Acquire) {
@@ -621,7 +624,6 @@ pub(crate) fn land(back: &Back) {
         return;
     }
     let (at, end) = back.range();
-    crate::telemetry::add_pcie_readback_bytes(back.footprints.total);
     let size = end - at;
     let data = back.buffer.data();
     let capacity = back.buffer.capacity() as usize;

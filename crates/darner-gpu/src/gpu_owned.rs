@@ -437,8 +437,10 @@ impl ReadbackEngine {
                 self.value += 1;
                 self.queue.Signal(&self.fence, self.value)?;
                 if self.fence.GetCompletedValue() < self.value {
+                    let waiting = std::time::Instant::now();
                     self.fence.SetEventOnCompletion(self.value, self.event)?;
                     WaitForSingleObject(self.event, INFINITE);
+                    crate::telemetry::add_gpu_sync_wait_us(waiting.elapsed().as_micros() as u64);
                 }
             }
             Ok(())
